@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Chromatic Dawn 2D — Mountain</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #050514;
+      overflow: hidden;
+      font-family: system-ui, sans-serif;
+      color: #fff;
+    }
+    #info {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      padding: 6px 10px;
+      background: rgba(0,0,0,0.5);
+      border-radius: 4px;
+      font-size: 12px;
+      z-index: 10;
+    }
+    canvas {
+      display: block;
+      background: linear-gradient(#050514 0%, #0b1024 40%, #120f1f 100%);
+    }
+  </style>
+</head>
+<body>
+<div id="info">
+  Chromatic Dawn 2D — Sprig on the Mountain<br>
+  A/D or ←/→ move • Space jump • E talk
+</div>
+
+<audio id="bgm" src="music.mp3" loop></audio>
+
+<canvas id="game" width="960" height="540"></canvas>
+
+<script>
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  const bgm = document.getElementById('bgm');
+  let musicStarted = false;
+  function tryStartMusic() {
+    if (!musicStarted) {
+      musicStarted = true;
+      bgm.play().catch(() => {});
+    }
+  }
+
+  const WORLD_WIDTH = 4000;
+  const WORLD_HEIGHT = 540;
+  const GRAVITY = 0.7;
+  const MOVE_SPEED = 4.2;
+  const JUMP_SPEED = -14;
+
+  const keys = {};
+  window.addEventListener('keydown', e => {
+    keys[e.code] = true;
+    tryStartMusic();
+  });
+  window.addEventListener('keyup', e => {
+    keys[e.code] = false;
+  });
+
+  // Sprig sprite sheet: 5 frames in a row
+  const sprigImg = new Image();
+  sprigImg.src = 'sprig_sprites.png';
+  const sprigAnim = {
+    frameCount: 5,
+    frameWidth: 0,
+    frameHeight: 0,
+    frame: 0,
+    timer: 0,
+    speed: 0.12 // seconds per frame
+  };
+
+  const player = {
+    x: 200,
+    y: 0,
+    w: 64,
+    h: 64,
+    vx: 0,
+    vy: 0,
+    onGround: false,
+    facing: 1,
+    talkCooldown: 0,
+    nearNpc: null,
+    hurtTimer: 0
+  };
+
+  // True mountain: crater → slope → summit
+  function groundHeight(x) {
+    if (x < 0) x = 0;
+    if (x > WORLD_WIDTH) x = WORLD_WIDTH;
+
+    if (x < 800) {
+      return 480; // crater floor
+    } else if (x < 3200) {
+      const t = (x - 800) / (3200 - 800);
+      return 480 - t * 320; // slope up
+    } else {
+      return 160; // summit plateau
+    }
+  }
+
+  // NPCs along the path
+  const npcs = [
+    {
+      x: 300,
+      y: 0,
+      w: 32,
+      h: 48,
+      color: '#7cf0ff',
+      name: 'Crater Spirit',
+      text: 'Welcome, Sprig. The mountain waits above.'
+    },
+    {
+      x: 1700,
+      y: 0,
+      w: 32,
+      h: 48,
+      color: '#ff9cf0',
+      name: 'Shard Keeper',
+      text: 'The Chromatic Stone beats at the summit.'
+    },
+    {
+      x: 3400,
+      y: 0,
+      w: 32,
+      h: 48,
+      color: '#a0ff7c',
+      name: 'Chromatic Monk',
+      text: 'You climbed the Spire. Listen to the world breathe.'
+    }
+  ];
+
+  // Enemies walking on the mountain
+  const enemies = [
+    { x: 900,  y: 0, w: 40, h: 40, dir: 1, minX: 850, maxX: 1050, color: '#ff5555' },
+    { x: 2000, y: 0, w: 40, h: 40, dir: -1, minX: 1900, maxX: 2150, color: '#ff9933' },
+    { x: 2800, y: 0, w: 40, h: 40, dir: 1, minX: 2750, maxX: 2950, color: '#ff5577' }
+  ];
+
+  // Heartbeat for world glow
+  function getHeartbeat(t) {
+    const bpm = 24;
+    const beatTime = 60 / bpm;
+    const phase = (t % beatTime) / beatTime;
+    const intensity = phase < 0.15
+      ? 0.4 + (1 - phase / 0.15) * 0.8
+      : 0.4 * (1 - (phase - 0.15) / 0.85);
+    return Math.max(0, intensity);
+  }
+
+  const camera = { x: 0, y: 0 };
+
+  function update(dt, t) {
+    // Player input
+    player.vx = 0;
+    if (keys['ArrowLeft'] || keys['KeyA']) {
+      player.vx = -MOVE_SPEED;
+      player.facing = -1;
+    }
+    if (keys['ArrowRight'] || keys['KeyD']) {
+      player.vx = MOVE_SPEED;
+      player.facing = 1;
+    }
+    if ((keys['Space'] || keys['ArrowUp'] || keys['KeyW']) && player.onGround) {
+      player.vy = JUMP_SPEED;
+      player.onGround = false;
+    }
+
+    // Gravity
+    player.vy += GRAVITY;
+
+    // Horizontal move
+    player.x += player.vx;
+    if (player.x < 0) player.x = 0;
+    if (player.x + player.w > WORLD_WIDTH) player.x = WORLD_WIDTH - player.w;
+
+    // Vertical + ground collision (true mountain)
+    player.y += player.vy;
+    const groundY = groundHeight(player.x + player.w / 2);
+    if (player.y + player.h > groundY) {
+      player.y = groundY - player.h;
+      player.vy = 0;
+      player.onGround = true;
+    } else {
+      player.onGround = false;
+    }
+
+    // NPC positions follow ground
+    for (const npc of npcs) {
+      const gy = groundHeight(npc.x + npc.w / 2);
+      npc.y = gy - npc.h;
+    }
+
+    // Enemies move along mountain
+    for (const e of enemies) {
+      e.x += e.dir * 2;
+      if (e.x < e.minX) { e.x = e.minX; e.dir = 1; }
+      if (e.x + e.w > e.maxX) { e.x = e.maxX - e.w; e.dir = -1; }
+      const gy = groundHeight(e.x + e.w / 2);
+      e.y = gy - e.h;
+    }
+
+    // Enemy collision (simple hurt flash)
+    if (player.hurtTimer > 0) player.hurtTimer -= dt;
+    for (const e of enemies) {
+      if (rectIntersect(player, e) && player.hurtTimer <= 0) {
+        player.hurtTimer = 1.0;
+        player.vx = -player.facing * 6;
+        player.vy = -10;
+      }
+    }
+
+    // NPC interaction
+    player.nearNpc = null;
+    for (const npc of npcs) {
+      if (Math.abs(player.x - npc.x) < 60 && Math.abs(player.y - npc.y) < 60) {
+        player.nearNpc = npc;
+        break;
+      }
+    }
+    if (player.talkCooldown > 0) player.talkCooldown -= dt;
+    if (player.nearNpc && (keys['KeyE'] || keys['Enter']) && player.talkCooldown <= 0) {
+      alert(player.nearNpc.name + ':\n\n' + player.nearNpc.text);
+      player.talkCooldown = 0.5;
+    }
+
+    // Camera follow
+    const targetCamX = player.x + player.w / 2 - canvas.width / 2;
+    camera.x += (targetCamX - camera.x) * 0.1;
+    if (camera.x < 0) camera.x = 0;
+    if (camera.x + canvas.width > WORLD_WIDTH) {
+      camera.x = WORLD_WIDTH - canvas.width;
+    }
+    camera.y = 0;
+
+    // Animate Sprig when moving
+    if (sprigImg.complete && sprigImg.naturalWidth > 0) {
+      if (sprigAnim.frameWidth === 0) {
+        sprigAnim.frameWidth = sprigImg.width / sprigAnim.frameCount;
+        sprigAnim.frameHeight = sprigImg.height;
+      }
+      if (Math.abs(player.vx) > 0.1 && player.onGround) {
+        sprigAnim.timer += dt;
+        if (sprigAnim.timer >= sprigAnim.speed) {
+          sprigAnim.timer = 0;
+          sprigAnim.frame = (sprigAnim.frame + 1) % sprigAnim.frameCount;
+        }
+      } else {
+        sprigAnim.frame = 0; // idle frame
+        sprigAnim.timer = 0;
+      }
+    }
+  }
+
+  function rectIntersect(a, b) {
+    return (
+      a.x < b.x + b.w &&
+      a.x + a.w > b.x &&
+      a.y < b.y + b.h &&
+      a.y + a.h > b.y
+    );
+  }
+
+  function drawMountain(t) {
+    ctx.save();
+    ctx.translate(-camera.x, -camera.y);
+
+    const heartbeat = getHeartbeat(t);
+
+    // Crater background
+    ctx.fillStyle = '#0b1024';
+    ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+
+    // Mountain shape
+    ctx.beginPath();
+    ctx.moveTo(0, WORLD_HEIGHT);
+    for (let x = 0; x <= WORLD_WIDTH; x += 20) {
+      const y = groundHeight(x);
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(WORLD_WIDTH, WORLD_HEIGHT);
+    ctx.closePath();
+
+    const mg = ctx.createLinearGradient(0, 200, 0, WORLD_HEIGHT);
+    mg.addColorStop(0, `rgba(40,60,120,1)`);
+    mg.addColorStop(1, `rgba(10,10,30,1)`);
+    ctx.fillStyle = mg;
+    ctx.fill();
+
+    // Glowing veins
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = `rgba(120,220,255,${0.2 + heartbeat * 0.4})`;
+    for (let i = 0; i < 6; i++) {
+      ctx.beginPath();
+      let first = true;
+      for (let x = 200 + i * 400; x <= 200 + i * 400 + 200; x += 20) {
+        const y = groundHeight(x) - 40 - Math.sin((x + i * 50) * 0.02) * 20;
+        if (first) {
+          ctx.moveTo(x, y);
+          first = false;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+    }
+
+    // Waterfall near summit
+    const wx = 3300;
+    const wyTop = groundHeight(wx);
+    ctx.strokeStyle = `rgba(80,200,255,${0.4 + heartbeat * 0.4})`;
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(wx, wyTop);
+    ctx.lineTo(wx - 40, wyTop + 200);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function draw(t) {
+    const heartbeat = getHeartbeat(t);
+
+    // Background sky
+    const g = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    g.addColorStop(0, `rgba(${20 + heartbeat*80}, ${40 + heartbeat*40}, 120, 1)`);
+    g.addColorStop(0.5, '#0b1024');
+    g.addColorStop(1, '#120f1f');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Floating shards (parallax)
+    ctx.save();
+    ctx.translate(-camera.x * 0.3, 0);
+    for (let i = 0; i < 20; i++) {
+      const x = (i * 200 + (t * 20) % 2000) % WORLD_WIDTH;
+      const y = 60 + (i % 5) * 40;
+      const size = 10 + (i % 3) * 4;
+      ctx.fillStyle = `rgba(120, 220, 255, ${0.3 + 0.4 * heartbeat})`;
+      ctx.beginPath();
+      ctx.moveTo(x, y - size);
+      ctx.lineTo(x + size, y);
+      ctx.lineTo(x, y + size);
+      ctx.lineTo(x - size, y);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Mountain + ground
+    drawMountain(t);
+
+    ctx.save();
+    ctx.translate(-camera.x, -camera.y);
+
+    // NPCs
+    for (const npc of npcs) {
+      ctx.fillStyle = npc.color;
+      ctx.fillRect(npc.x, npc.y, npc.w, npc.h);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(npc.x + 8, npc.y + 6, 6, 6);
+      ctx.fillRect(npc.x + 18, npc.y + 6, 6, 6);
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(npc.x - 10, npc.y - 18, npc.name.length * 6 + 10, 14);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '10px system-ui';
+      ctx.fillText(npc.name, npc.x - 6, npc.y - 7);
+    }
+
+    // Enemies
+    for (const e of enemies) {
+      ctx.fillStyle = e.color;
+      ctx.fillRect(e.x, e.y, e.w, e.h);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(e.x + 10, e.y + 10, 6, 6);
+      ctx.fillRect(e.x + 24, e.y + 10, 6, 6);
+    }
+
+    // Player (Sprig)
+    if (sprigImg.complete && sprigImg.naturalWidth > 0 && sprigAnim.frameWidth > 0) {
+      const sx = sprigAnim.frame * sprigAnim.frameWidth;
+      const sy = 0;
+      const sw = sprigAnim.frameWidth;
+      const sh = sprigAnim.frameHeight;
+
+      ctx.save();
+      ctx.translate(player.x + player.w / 2, player.y + player.h / 2);
+      ctx.scale(player.facing, 1);
+      if (player.hurtTimer > 0) {
+        ctx.globalAlpha = 0.4 + 0.6 * Math.sin(t * 20);
+      }
+      ctx.drawImage(
+        sprigImg,
+        sx, sy, sw, sh,
+        -player.w / 2,
+        -player.h / 2,
+        player.w,
+        player.h
+      );
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#7cff9c';
+      ctx.fillRect(player.x, player.y, player.w, player.h);
+    }
+
+    // Talk prompt
+    if (player.nearNpc) {
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(player.x - 10, player.y - 30, 90, 20);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '12px system-ui';
+      ctx.fillText('Press E to talk', player.x - 4, player.y - 16);
+    }
+
+    ctx.restore();
+
+    // Summit glow (Chromatic Stone vibe)
+    ctx.fillStyle = `rgba(180, 255, 255, ${0.08 + heartbeat * 0.15})`;
+    ctx.fillRect(0, 0, canvas.width, 80);
+  }
+
+  let lastTime = 0;
+  function loop(timestamp) {
+    const t = timestamp / 1000;
+    const dt = Math.min((timestamp - lastTime) / 1000, 0.05);
+    lastTime = timestamp;
+    update(dt, t);
+    draw(t);
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+</script>
+</body>
+</html>
