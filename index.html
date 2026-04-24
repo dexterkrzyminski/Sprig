@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Chromatic Dawn — Neon Crystal Jungle</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #050514;
+      overflow: hidden;
+      font-family: system-ui, sans-serif;
+      color: #fff;
+    }
+    #info {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      padding: 6px 10px;
+      background: rgba(0,0,0,0.5);
+      border-radius: 4px;
+      font-size: 12px;
+      z-index: 10;
+    }
+    canvas {
+      display: block;
+      background: #050514;
+    }
+  </style>
+</head>
+<body>
+<div id="info">
+  Chromatic Dawn — Neon Crystal Jungle<br>
+  A/D or ←/→ move • Space jump • E talk
+</div>
+
+<audio id="bgm" src="music.mp3" loop></audio>
+
+<canvas id="game" width="960" height="540"></canvas>
+
+<script src="game.js"></script>
+</body>
+</html>
